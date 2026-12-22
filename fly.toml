@@ -1,0 +1,30 @@
+# Fly.io config. `fly launch` may rename `app` to something globally unique —
+# keep the rest. SQLite lives on the mounted volume so outcomes persist
+# across restarts and redeploys.
+app = "quillon-health"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  QUILLON_DATABASE_URL = "sqlite:////data/quillon.db"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "3s"
+    grace_period = "10s"
+    method = "GET"
+    path = "/readyz"
+
+# Persistent disk for the SQLite database (per-machine volume).
+[[mounts]]
+  source = "quillon_data"
+  destination = "/data"

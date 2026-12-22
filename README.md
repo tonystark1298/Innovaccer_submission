@@ -19,6 +19,21 @@ docker build -t quillon .
 docker run -p 8000:8000 -v quillon_data:/data quillon
 ```
 
+### Deploy (Fly.io)
+
+`fly.toml` mounts a persistent volume at `/data`, so SQLite outcomes survive
+restarts and redeploys.
+
+```bash
+fly auth login
+fly launch --no-deploy        # accept the existing fly.toml; pick a unique app name
+fly volumes create quillon_data --size 1 --region iad
+fly deploy
+```
+
+Then `https://<app>.fly.dev/healthz` and `/readyz` are live. Set production
+tenant tokens with `fly secrets set QUILLON_TENANT_TOKENS_JSON='{...}'`.
+
 Load the bundled sample export (idempotent):
 
 ```bash
