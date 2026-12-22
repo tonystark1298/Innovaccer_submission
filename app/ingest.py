@@ -161,6 +161,8 @@ def _insert_claim(session: Session, tenant_id: str, raw: dict) -> bool:
             note=raw.get("note"),
         )
     )
+    # Flush so duplicates later in the same feed are detected by the lookup.
+    session.flush()
     return True
 
 
