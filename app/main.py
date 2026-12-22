@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from . import __version__
 from .db import init_db
 from .logging_conf import configure_logging, get_logger
-from .routers import health, ingest, members
+from .routers import health, ingest, members, outcomes
 
 configure_logging()
 log = get_logger()
@@ -36,6 +36,7 @@ app = FastAPI(
 app.include_router(health.router)
 app.include_router(ingest.router)
 app.include_router(members.router)
+app.include_router(outcomes.router)
 
 
 @app.get("/", tags=["health"])
