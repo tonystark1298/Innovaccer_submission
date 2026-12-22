@@ -59,7 +59,10 @@ curl -H "Authorization: Bearer quillon-dev-token" \
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/healthz`, `/readyz` | Liveness / readiness (DB-backed) |
-| POST | `/ingest` | Ingest member pages + claims (replay-safe) |
+| POST | `/ingest` | Ingest member pages + claims, synchronously (replay-safe) |
+| POST | `/ingest/jobs` | Queue the same payload; returns 202 + job id |
+| GET | `/ingest/jobs`, `/ingest/jobs/{id}` | Job status and result (`?status=dead`) |
+| POST | `/ingest/jobs/{id}/retry` | Replay a dead job |
 | GET | `/members/{mbr_id}` | Golden record + claims + contactability |
 | GET | `/members?care_manager=&contactable_only=` | Search |
 | GET | `/worklist?care_manager=` | Prioritized list (excludes do-not-contact) |
@@ -71,7 +74,7 @@ curl -H "Authorization: Bearer quillon-dev-token" \
 ## Testing
 
 ```bash
-pytest -q   # 46 tests: merge, idempotency, priority, API, isolation
+pytest -q   # merge, idempotency, priority, queue, API, isolation, logging
 ```
 
 ## Design
@@ -81,6 +84,12 @@ pytest -q   # 46 tests: merge, idempotency, priority, API, isolation
   `(tenant_id, mbr_id)`: identical hash → `unchanged` (no write); different
   hash → `updated`; a strictly older `snapshot_date` is ignored. So replaying
   an export — in any order — changes nothing.
+- **Ingest queue.** No broker to set up: jobs are rows in `ingest_jobs`,
+  drained by one worker thread inside the app. A failed job retries with
+  exponential backoff and jitter, up to 5 attempts, then is marked `dead`
+  without blocking later jobs. A job interrupted by a crash is picked up again
+  once its 5-minute lease expires. Beyond 100 unfinished jobs a tenant gets
+  `429` + `Retry-After`. The payload is deleted when a job succeeds.
 - **Contactability.** `deceased_date` present *or* a truthy opt-out →
   `do_not_contact`, with a reason. These members are **flagged** in every
   member/search response and **excluded entirely** from worklists.
@@ -93,8 +102,8 @@ pytest -q   # 46 tests: merge, idempotency, priority, API, isolation
 - **Outcomes** are append-only and persisted; recording one advances the
   golden record's last-contact state and survives export replays.
 - **Logs** are structured JSON with **no member-identifying data** — tenant,
-  run id, and counts only; a salted hash (`m_…`) is used where a per-member
-  breadcrumb is needed.
+  run id, and counts only; a short hash (`m_…`) is used where a per-member
+  breadcrumb is needed. Request logs record the route template, not the URL.
 
 ## Assumptions
 
@@ -133,27 +142,40 @@ pytest -q   # 46 tests: merge, idempotency, priority, API, isolation
   ingest takes the pages as a payload instead (the sample loader supplies
   them). The 5 req/s + `Retry-After` handling is described below.
 
+## Queue limits
+
+- A job is one transaction, and SQLite allows one writer. While a job runs,
+  other writes (such as recording an outcome) wait, and fail after 30 seconds.
+  Send one export page per job rather than a whole export.
+- Fly stops the machine when it is idle. Queued jobs are kept and resume when
+  the next request starts it.
+
 ## Scaling note (5M records / tenant)
 
-SQLite and synchronous ingest are deliberate for this scope; here is the
-production shape. **Ingestion** moves behind a queue (SQS / Kafka): a fetcher
-pages the upstream API respecting its 5 req/s limit and `Retry-After` (429)
-with token-bucket throttling, and emits one message per member record (or
-small batch). Stateless **workers** canonicalize and upsert. The content-hash
-upsert is already idempotent, so at-least-once delivery and **retries** are
-safe — a redelivered message re-hashes identically and writes nothing.
-**Retries** use exponential backoff with jitter and a max-attempts cap;
-exhausted messages become **poison messages** routed to a dead-letter queue
-(the `dead_letters` table is the seed of this) for inspection and replay,
-never blocking the stream. **Backpressure**: the queue absorbs bursts;
-workers scale on queue depth / consumer lag; the fetcher slows when depth
-crosses a high-water mark, so a slow DB throttles intake instead of dropping
-data. **Store**: move to **Postgres** (one env change here) — `(tenant_id,
-mbr_id)` unique index for upsert, partial indexes for `care_manager` and
-`do_not_contact`, and table partitioning by tenant; worklists become an
-indexed query or a materialized view refreshed per ingest. What SQLite gives
-up at this scale: a single-writer lock (no concurrent write throughput),
-no network/connection concurrency, weak concurrent-read scaling, no
-partitioning/replication/PITR, and JSON columns that can't be indexed or
-queried server-side — all of which Postgres restores. Partition very large
-tenants or shard by tenant if a single plan dominates.
+The built-in queue already has the right semantics; at this size the broker,
+workers and store change.
+
+**Queue.** Move `ingest_jobs` to SQS or Kafka. A fetcher pages the upstream API
+within its 5 req/s limit, honours `Retry-After`, and emits one message per
+100-member page (50k messages per tenant). Stateless workers canonicalize and
+upsert with `INSERT … ON CONFLICT`, since parallel workers would race on
+today's read-then-write.
+
+**Retries.** Delivery is at-least-once. That is safe because a redelivered
+record hashes identically and writes nothing. Backoff with jitter and an
+attempt cap carry over from the current worker.
+
+**Poison messages.** A malformed record goes to `dead_letters` and the rest of
+its page continues. A page that keeps failing goes to a dead-letter queue, with
+an alert and a replay path, so it never blocks the stream.
+
+**Backpressure.** Workers scale on queue lag, up to what the database can take.
+Past a high-water mark the fetcher pauses. Per-tenant limits stop one large
+plan from starving the others.
+
+**Store.** SQLite gives up concurrent writes (one writer at a time), multiple
+app instances, replication, point-in-time recovery and partitioning. Postgres
+restores these: a unique index on `(tenant_id, mbr_id)`, a partial index on
+`care_manager` for contactable members, and partitioning by tenant. Worklists
+are scored in Python per request today; at this size the score would be stored
+and indexed at ingest.
