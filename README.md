@@ -4,6 +4,11 @@ A backend service that ingests paginated member exports into tenant-scoped
 **golden records** and serves care-management agents. Re-ingesting the same
 export is a no-op (idempotent). Built with FastAPI + SQLAlchemy + SQLite.
 
+**Live:** https://innovaccer-submission.fly.dev —
+[`/healthz`](https://innovaccer-submission.fly.dev/healthz) ·
+[`/readyz`](https://innovaccer-submission.fly.dev/readyz) ·
+[`/docs`](https://innovaccer-submission.fly.dev/docs)
+
 ## Run it
 
 ```bash

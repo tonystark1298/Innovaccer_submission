@@ -1,7 +1,7 @@
 # Fly.io config. `fly launch` may rename `app` to something globally unique —
 # keep the rest. SQLite lives on the mounted volume so outcomes persist
 # across restarts and redeploys.
-app = "quillon-health"
+app = "innovaccer-submission"
 primary_region = "iad"
 
 [build]
