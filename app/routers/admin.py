@@ -1,4 +1,4 @@
-"""Minimal admin/status view: ingest runs and counts (no worklist UI)."""
+"""Minimal admin views: status, dead letters and audit trail (no worklist UI)."""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
@@ -7,8 +7,17 @@ from sqlalchemy.orm import Session
 
 from ..auth import require_tenant
 from ..db import get_session
-from ..models import Claim, GoldenMember, IngestJob, IngestRun, Outcome
-from ..schemas import IngestRunOut, StatusOut
+from ..logging_conf import mbr_ref
+from ..models import (
+    AuditEvent,
+    Claim,
+    DeadLetter,
+    GoldenMember,
+    IngestJob,
+    IngestRun,
+    Outcome,
+)
+from ..schemas import AuditEventOut, DeadLetterOut, IngestRunOut, StatusOut
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -69,3 +78,39 @@ def status_view(
             for r in recent
         ],
     )
+
+
+@router.get("/dead-letters", response_model=list[DeadLetterOut])
+def dead_letters(
+    limit: int = Query(default=50, ge=1, le=200),
+    tenant_id: str = Depends(require_tenant),
+    session: Session = Depends(get_session),
+) -> list[DeadLetterOut]:
+    """Rejected records, newest first."""
+    rows = session.scalars(
+        select(DeadLetter).where(DeadLetter.tenant_id == tenant_id)
+        .order_by(DeadLetter.id.desc()).limit(limit)
+    )
+    return [
+        DeadLetterOut(
+            id=d.id, run_id=d.run_id, kind=d.kind, reason=d.reason,
+            mbr_ref=(
+                mbr_ref(str(d.raw["mbr_id"]).strip()) if d.raw.get("mbr_id") else None
+            ),
+            created_at=d.created_at,
+        )
+        for d in rows
+    ]
+
+
+@router.get("/audit", response_model=list[AuditEventOut])
+def audit_trail(
+    limit: int = Query(default=50, ge=1, le=200),
+    tenant_id: str = Depends(require_tenant),
+    session: Session = Depends(get_session),
+) -> list[AuditEvent]:
+    """Merges and outcome writes, newest first."""
+    return list(session.scalars(
+        select(AuditEvent).where(AuditEvent.tenant_id == tenant_id)
+        .order_by(AuditEvent.id.desc()).limit(limit)
+    ))

@@ -158,7 +158,7 @@ def test_jobs_are_tenant_isolated(client):
 def test_queue_is_visible_in_status_and_metrics(client):
     client.post("/ingest/jobs", json=PAYLOAD, headers=AUTH)
     assert client.get("/admin/status", headers=AUTH).json()["ingest_jobs"] == {"queued": 1}
-    assert 'quillon_ingest_jobs{tenant="quillon",status="queued"} 1' in client.get("/metrics").text
+    assert 'quillon_ingest_jobs{tenant="quillon",status="queued"} 1' in client.get("/metrics", headers=AUTH).text
 
 
 def test_worker_thread_drains_the_queue(db):

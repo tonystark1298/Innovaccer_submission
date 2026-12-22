@@ -160,6 +160,28 @@ class IngestRunOut(BaseModel):
     finished_at: datetime | None
 
 
+class DeadLetterOut(BaseModel):
+    """Why a record was rejected. The record itself stays in the database."""
+
+    id: int
+    run_id: int | None
+    kind: str
+    reason: str
+    mbr_ref: str | None  # hashed member id, as in the logs and audit trail
+    created_at: datetime
+
+
+class AuditEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    action: str
+    mbr_ref: str | None
+    run_id: int | None
+    detail: dict[str, Any] | None
+    created_at: datetime
+
+
 class StatusOut(BaseModel):
     tenant_id: str
     member_count: int
