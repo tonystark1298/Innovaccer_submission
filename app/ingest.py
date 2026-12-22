@@ -1,0 +1,173 @@
+"""Ingest service: turn export pages + claims into golden records.
+
+Replay safety: every member is canonicalized and compared by content hash.
+Identical content -> no write ("unchanged"). An older snapshot never
+overwrites a newer golden record. Claims are deduped by their natural key.
+Malformed rows go to the dead-letter table instead of failing the run.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from . import merge
+from .logging_conf import get_logger, mbr_ref
+from .models import AuditEvent, Claim, DeadLetter, GoldenMember, IngestRun
+from .schemas import IngestRequest, IngestResult
+
+log = get_logger()
+
+_MEMBER_COLUMNS = {
+    "first_name", "last_name", "sex", "birth_year", "preferred_language",
+    "phone_raw", "phone_normalized", "phone_valid", "care_manager",
+    "risk_tier", "open_gaps", "last_contact_at", "last_contact_outcome",
+    "outreach_opt_out_raw", "opted_out", "deceased_date", "do_not_contact",
+    "dnc_reason",
+}
+
+
+def run_ingest(session: Session, tenant_id: str, req: IngestRequest) -> IngestResult:
+    run = IngestRun(
+        tenant_id=tenant_id,
+        source=req.source,
+        snapshot_date=next(
+            (p.snapshot_date for p in req.member_pages if p.snapshot_date), None
+        ),
+    )
+    session.add(run)
+    session.flush()  # assign run.id
+
+    created = updated = unchanged = received = rejected = 0
+
+    for page in req.member_pages:
+        snapshot = page.snapshot_date
+        for raw in page.data:
+            received += 1
+            try:
+                can = merge.canonicalize(raw)
+            except merge.MergeError as exc:
+                rejected += 1
+                session.add(
+                    DeadLetter(
+                        tenant_id=tenant_id, run_id=run.id, kind="member",
+                        reason=str(exc), raw=raw,
+                    )
+                )
+                continue
+
+            status = _upsert_member(session, tenant_id, can, snapshot)
+            if status == "created":
+                created += 1
+                _audit(session, tenant_id, "member_created", can.mbr_id, run.id)
+            elif status == "updated":
+                updated += 1
+                _audit(session, tenant_id, "member_updated", can.mbr_id, run.id)
+            else:
+                unchanged += 1
+
+    claims_received = claims_new = 0
+    if req.claims:
+        for raw in req.claims.data:
+            claims_received += 1
+            if _insert_claim(session, tenant_id, raw):
+                claims_new += 1
+
+    run.members_received = received
+    run.members_created = created
+    run.members_updated = updated
+    run.members_unchanged = unchanged
+    run.claims_received = claims_received
+    run.claims_new = claims_new
+    run.rejected = rejected
+    run.finished_at = datetime.now(timezone.utc)
+    session.commit()
+
+    log.info(
+        "ingest_complete",
+        tenant=tenant_id, run_id=run.id, snapshot=run.snapshot_date,
+        received=received, created=created, updated=updated,
+        unchanged=unchanged, claims_new=claims_new, rejected=rejected,
+    )
+
+    return IngestResult(
+        run_id=run.id, tenant_id=tenant_id, snapshot_date=run.snapshot_date,
+        members_received=received, members_created=created,
+        members_updated=updated, members_unchanged=unchanged,
+        claims_received=claims_received, claims_new=claims_new,
+        rejected=rejected,
+    )
+
+
+def _upsert_member(
+    session: Session, tenant_id: str, can: merge.CanonicalMember,
+    snapshot: str | None,
+) -> str:
+    existing = session.execute(
+        select(GoldenMember).where(
+            GoldenMember.tenant_id == tenant_id,
+            GoldenMember.mbr_id == can.mbr_id,
+        )
+    ).scalar_one_or_none()
+
+    if existing is None:
+        member = GoldenMember(
+            tenant_id=tenant_id, mbr_id=can.mbr_id,
+            content_hash=can.content_hash, snapshot_date=snapshot,
+            **{k: can.fields[k] for k in _MEMBER_COLUMNS},
+        )
+        session.add(member)
+        return "created"
+
+    if existing.content_hash == can.content_hash:
+        return "unchanged"
+
+    # Content differs: ignore a strictly older snapshot (stale replay).
+    if snapshot and existing.snapshot_date and snapshot < existing.snapshot_date:
+        return "unchanged"
+
+    for k in _MEMBER_COLUMNS:
+        setattr(existing, k, can.fields[k])
+    existing.content_hash = can.content_hash
+    existing.snapshot_date = snapshot or existing.snapshot_date
+    return "updated"
+
+
+def _insert_claim(session: Session, tenant_id: str, raw: dict) -> bool:
+    mbr_id = (raw.get("mbr_id") or "").strip()
+    code = (raw.get("code") or "").strip()
+    service_date = (raw.get("service_date") or "").strip()
+    if not (mbr_id and code and service_date):
+        session.add(
+            DeadLetter(
+                tenant_id=tenant_id, kind="claim",
+                reason="missing mbr_id/code/service_date", raw=raw,
+            )
+        )
+        return False
+    exists = session.execute(
+        select(Claim.id).where(
+            Claim.tenant_id == tenant_id, Claim.mbr_id == mbr_id,
+            Claim.code == code, Claim.service_date == service_date,
+        )
+    ).first()
+    if exists:
+        return False
+    session.add(
+        Claim(
+            tenant_id=tenant_id, mbr_id=mbr_id, code=code,
+            service_date=service_date, received_date=raw.get("received_date"),
+            note=raw.get("note"),
+        )
+    )
+    return True
+
+
+def _audit(session: Session, tenant_id: str, action: str, mbr_id: str, run_id: int):
+    session.add(
+        AuditEvent(
+            tenant_id=tenant_id, action=action,
+            mbr_ref=mbr_ref(mbr_id), run_id=run_id,
+        )
+    )
