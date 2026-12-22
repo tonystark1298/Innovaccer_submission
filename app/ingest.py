@@ -67,12 +67,15 @@ def run_ingest(session: Session, tenant_id: str, req: IngestRequest) -> IngestRe
             else:
                 unchanged += 1
 
-    claims_received = claims_new = 0
+    claims_received = claims_new = claims_rejected = 0
     if req.claims:
         for raw in req.claims.data:
             claims_received += 1
-            if _insert_claim(session, tenant_id, raw):
+            result = _insert_claim(session, tenant_id, raw, run.id)
+            if result == "new":
                 claims_new += 1
+            elif result == "rejected":
+                claims_rejected += 1
 
     run.members_received = received
     run.members_created = created
@@ -80,6 +83,7 @@ def run_ingest(session: Session, tenant_id: str, req: IngestRequest) -> IngestRe
     run.members_unchanged = unchanged
     run.claims_received = claims_received
     run.claims_new = claims_new
+    run.claims_rejected = claims_rejected
     run.rejected = rejected
     run.finished_at = datetime.now(timezone.utc)
     session.commit()
@@ -88,7 +92,8 @@ def run_ingest(session: Session, tenant_id: str, req: IngestRequest) -> IngestRe
         "ingest_complete",
         tenant=tenant_id, run_id=run.id, snapshot=run.snapshot_date,
         received=received, created=created, updated=updated,
-        unchanged=unchanged, claims_new=claims_new, rejected=rejected,
+        unchanged=unchanged, claims_new=claims_new,
+        claims_rejected=claims_rejected, rejected=rejected,
     )
 
     return IngestResult(
@@ -96,7 +101,7 @@ def run_ingest(session: Session, tenant_id: str, req: IngestRequest) -> IngestRe
         members_received=received, members_created=created,
         members_updated=updated, members_unchanged=unchanged,
         claims_received=claims_received, claims_new=claims_new,
-        rejected=rejected,
+        claims_rejected=claims_rejected, rejected=rejected,
     )
 
 
@@ -127,25 +132,47 @@ def _upsert_member(
     if snapshot and existing.snapshot_date and snapshot < existing.snapshot_date:
         return "unchanged"
 
+    # Preserve a locally-recorded contact that is newer than the export's.
+    # Recorded outcomes own last_contact once logged; a changed export must
+    # not move it backward (which would also resurface the member on a
+    # worklist).
+    prior_contact = _as_utc(existing.last_contact_at)
+    prior_outcome = existing.last_contact_outcome
+
     for k in _MEMBER_COLUMNS:
         setattr(existing, k, can.fields[k])
     existing.content_hash = can.content_hash
     existing.snapshot_date = snapshot or existing.snapshot_date
+
+    incoming_contact = _as_utc(existing.last_contact_at)
+    if prior_contact is not None and (
+        incoming_contact is None or prior_contact > incoming_contact
+    ):
+        existing.last_contact_at = prior_contact
+        existing.last_contact_outcome = prior_outcome
+
     return "updated"
 
 
-def _insert_claim(session: Session, tenant_id: str, raw: dict) -> bool:
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _insert_claim(session: Session, tenant_id: str, raw: dict, run_id: int) -> str:
+    """Return "new", "duplicate", or "rejected" (malformed -> dead-letter)."""
     mbr_id = (raw.get("mbr_id") or "").strip()
     code = (raw.get("code") or "").strip()
     service_date = (raw.get("service_date") or "").strip()
     if not (mbr_id and code and service_date):
         session.add(
             DeadLetter(
-                tenant_id=tenant_id, kind="claim",
+                tenant_id=tenant_id, run_id=run_id, kind="claim",
                 reason="missing mbr_id/code/service_date", raw=raw,
             )
         )
-        return False
+        return "rejected"
     exists = session.execute(
         select(Claim.id).where(
             Claim.tenant_id == tenant_id, Claim.mbr_id == mbr_id,
@@ -153,7 +180,7 @@ def _insert_claim(session: Session, tenant_id: str, raw: dict) -> bool:
         )
     ).first()
     if exists:
-        return False
+        return "duplicate"
     session.add(
         Claim(
             tenant_id=tenant_id, mbr_id=mbr_id, code=code,
@@ -163,7 +190,7 @@ def _insert_claim(session: Session, tenant_id: str, raw: dict) -> bool:
     )
     # Flush so duplicates later in the same feed are detected by the lookup.
     session.flush()
-    return True
+    return "new"
 
 
 def _audit(session: Session, tenant_id: str, action: str, mbr_id: str, run_id: int):

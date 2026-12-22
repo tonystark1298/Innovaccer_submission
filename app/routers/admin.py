@@ -54,6 +54,7 @@ def status_view(
                 members_updated=r.members_updated,
                 members_unchanged=r.members_unchanged,
                 claims_received=r.claims_received, claims_new=r.claims_new,
+                claims_rejected=r.claims_rejected,
                 rejected=r.rejected, started_at=r.started_at,
                 finished_at=r.finished_at,
             )

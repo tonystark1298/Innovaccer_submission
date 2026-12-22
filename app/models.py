@@ -133,6 +133,7 @@ class IngestRun(Base):
     members_unchanged: Mapped[int] = mapped_column(Integer, default=0)
     claims_received: Mapped[int] = mapped_column(Integer, default=0)
     claims_new: Mapped[int] = mapped_column(Integer, default=0)
+    claims_rejected: Mapped[int] = mapped_column(Integer, default=0)
     rejected: Mapped[int] = mapped_column(Integer, default=0)
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow

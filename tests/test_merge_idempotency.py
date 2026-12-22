@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from app import merge
-from app.ingest import run_ingest
+from app.ingest import _as_utc, run_ingest
 from app.schemas import IngestRequest
 
 from .conftest import member, page
@@ -71,3 +71,58 @@ def test_malformed_member_goes_to_dead_letter(db):
     r = run_ingest(db, "quillon", req)
     assert r.members_created == 1 and r.rejected == 1
     assert db.query(DeadLetter).count() == 1
+
+
+def test_malformed_claim_counted_as_rejected(db):
+    # Fix #2: a malformed claim is surfaced as claims_rejected (distinct from
+    # a duplicate) and dead-lettered, not silently dropped.
+    from app.models import DeadLetter
+
+    good = {"mbr_id": "SYN-M-1", "code": "FLU", "service_date": "2026-10-12"}
+    bad = {"mbr_id": "SYN-M-2", "code": "FLU"}  # missing service_date
+    req = IngestRequest(member_pages=[], claims={"data": [good, bad]})
+    r = run_ingest(db, "quillon", req)
+    assert (r.claims_received, r.claims_new, r.claims_rejected) == (2, 1, 0 + 1)
+    assert db.query(DeadLetter).filter_by(kind="claim").count() == 1
+
+
+def test_changed_newer_export_does_not_rewind_recorded_contact(db):
+    # Fix #1: a recorded outcome newer than a later export's last_contact must
+    # survive when the export changes other fields (no backward rewind).
+    from datetime import datetime, timezone
+
+    from app.models import GoldenMember, Outcome
+
+    _ingest(db, [member(risk_tier=2, last_contact_at="2026-10-01T00:00:00Z")],
+            snapshot="2026-12-10")
+
+    m = db.query(GoldenMember).filter_by(mbr_id="SYN-M-000001").one()
+    m.last_contact_at = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    m.last_contact_outcome = "reached"
+    db.add(Outcome(tenant_id="quillon", mbr_id="SYN-M-000001", outcome="reached",
+                   contacted_at=datetime(2026, 12, 20, tzinfo=timezone.utc)))
+    db.commit()
+
+    # Newer snapshot, changed field, but an OLDER last_contact in the export.
+    _ingest(db, [member(risk_tier=4, last_contact_at="2026-11-01T00:00:00Z")],
+            snapshot="2026-12-15")
+
+    m = db.query(GoldenMember).filter_by(mbr_id="SYN-M-000001").one()
+    assert m.risk_tier == 4  # export change applied
+    assert m.last_contact_outcome == "reached"  # outcome preserved
+    assert _as_utc(m.last_contact_at) == datetime(2026, 12, 20, tzinfo=timezone.utc)
+
+
+def test_newer_export_contact_is_adopted(db):
+    # Complement to fix #1: when the export's contact IS newer, adopt it.
+    from datetime import datetime, timezone
+
+    from app.models import GoldenMember
+
+    _ingest(db, [member(risk_tier=2, last_contact_at="2026-10-01T00:00:00Z")],
+            snapshot="2026-12-10")
+    _ingest(db, [member(risk_tier=2, last_contact_at="2026-12-09T00:00:00Z",
+                        last_contact_outcome="no_answer")], snapshot="2026-12-11")
+    m = db.query(GoldenMember).filter_by(mbr_id="SYN-M-000001").one()
+    assert _as_utc(m.last_contact_at) == datetime(2026, 12, 9, tzinfo=timezone.utc)
+    assert m.last_contact_outcome == "no_answer"

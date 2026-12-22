@@ -44,6 +44,7 @@ class IngestResult(BaseModel):
     members_unchanged: int
     claims_received: int
     claims_new: int
+    claims_rejected: int
     rejected: int
 
 
@@ -116,6 +117,7 @@ class IngestRunOut(BaseModel):
     members_unchanged: int
     claims_received: int
     claims_new: int
+    claims_rejected: int
     rejected: int
     started_at: datetime
     finished_at: datetime | None
