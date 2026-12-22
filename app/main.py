@@ -1,9 +1,10 @@
 """FastAPI application entrypoint."""
 from __future__ import annotations
 
+import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from . import __version__
 from .config import get_settings
@@ -39,6 +40,25 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    """Access log using the route template, so member ids never appear."""
+    start = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        route = request.scope.get("route")
+        log.info(
+            "request", method=request.method,
+            route=getattr(route, "path", "unmatched"), status=status,
+            ms=round((time.perf_counter() - start) * 1000, 1),
+        )
+
 
 app.include_router(health.router)
 app.include_router(ingest.router)

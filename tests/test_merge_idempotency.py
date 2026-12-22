@@ -130,9 +130,6 @@ def test_newer_export_contact_is_adopted(db):
 
 def test_same_member_twice_in_one_export(db):
     # Used to fail the whole run on the UNIQUE constraint.
-    from app.ingest import run_ingest
-    from app.schemas import IngestRequest
-
     req = IngestRequest(member_pages=[page([member()]), page([member()])])
     result = run_ingest(db, "quillon", req)
     assert (result.members_created, result.members_unchanged) == (1, 1)

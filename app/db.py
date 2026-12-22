@@ -32,7 +32,10 @@ def _make_engine():
             parent = Path(path).parent
             if str(parent) not in ("", "."):
                 os.makedirs(parent, exist_ok=True)
-    engine = create_engine(url, connect_args=connect_args, future=True)
+    # hide_parameters: DB errors must not print member data into the logs.
+    engine = create_engine(
+        url, connect_args=connect_args, future=True, hide_parameters=True
+    )
     if url.startswith("sqlite"):
         # WAL lets reads continue while the worker is writing.
         @event.listens_for(engine, "connect")
