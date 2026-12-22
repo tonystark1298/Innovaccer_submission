@@ -123,6 +123,8 @@ def _upsert_member(
             **{k: can.fields[k] for k in _MEMBER_COLUMNS},
         )
         session.add(member)
+        # Flush so the same member later in this payload is seen as existing.
+        session.flush()
         return "created"
 
     if existing.content_hash == can.content_hash:

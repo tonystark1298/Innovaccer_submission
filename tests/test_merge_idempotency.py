@@ -126,3 +126,13 @@ def test_newer_export_contact_is_adopted(db):
     m = db.query(GoldenMember).filter_by(mbr_id="SYN-M-000001").one()
     assert _as_utc(m.last_contact_at) == datetime(2026, 12, 9, tzinfo=timezone.utc)
     assert m.last_contact_outcome == "no_answer"
+
+
+def test_same_member_twice_in_one_export(db):
+    # Used to fail the whole run on the UNIQUE constraint.
+    from app.ingest import run_ingest
+    from app.schemas import IngestRequest
+
+    req = IngestRequest(member_pages=[page([member()]), page([member()])])
+    result = run_ingest(db, "quillon", req)
+    assert (result.members_created, result.members_unchanged) == (1, 1)
