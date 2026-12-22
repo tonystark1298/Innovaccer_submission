@@ -152,16 +152,3 @@ no network/connection concurrency, weak concurrent-read scaling, no
 partitioning/replication/PITR, and JSON columns that can't be indexed or
 queried server-side — all of which Postgres restores. Partition very large
 tenants or shard by tenant if a single plan dominates.
-
-## AI-usage note
-
-I used Claude (Claude Code) as a pair-programmer throughout. It analyzed the
-sample files to surface the data issues (the 8 opt-out spellings, dirty
-phones, mixed timezones, and that claims don't match gap codes), which shaped
-the normalization and merge design. I directed the architecture decisions —
-content-hash idempotency, tenant scoping, fail-safe opt-out, the priority
-formula, and treating claims as informational — and reviewed every file. Claude
-scaffolded the FastAPI app, wrote the SQLAlchemy models and routers from my
-spec, and drafted the test suite; I verified behavior by running ingest +
-replay against the real export at each step and checking the worklist and
-persistence by hand. All code was read and tested before committing.
