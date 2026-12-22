@@ -188,3 +188,24 @@ restores these: a unique index on `(tenant_id, mbr_id)`, a partial index on
 `care_manager` for contactable members, and partitioning by tenant. Worklists
 are scored in Python per request today; at this size the score would be stored
 and indexed at ingest.
+
+## AI-usage note
+
+I built this with Claude Code (Anthropic). It wrote most of the code, tests and
+docs, and ran most of the deployment.
+
+- **Database: SQLite (over Postgres)**
+  - Why: Quick to ship; persists across restarts.
+  - Trade-off: One writer at a time.
+- **Hosting: Fly.io (over Render, Railway)**
+  - Why: Persistent disk keeps the SQLite file; Render's free disk is wiped.
+- **Background queue: Database table + one worker (over Redis, SQS)**
+  - Why: No extra infrastructure to run (`app/jobs.py`).
+  - Trade-off: Lower throughput than a message broker.
+- **Opt-out check: Decided at ingest and stored (over per request)**
+  - Why: One rule in one place; unclear values count as opted out.
+  - Trade-off: Only as fresh as the last export.
+- **Outcome history: Top-level flag (over one per row)**
+  - Why: An empty list had nowhere to show the flag.
+- **Data ingestion: Client sends pages (over pulling from the plan's API)**
+  - Why: Simpler to build and test; pulling is a documented cut.
