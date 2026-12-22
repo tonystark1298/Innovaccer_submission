@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -105,7 +105,11 @@ class WorklistItem(BaseModel):
 # ---- Outcomes ---------------------------------------------------------------
 
 class OutcomeIn(BaseModel):
-    outcome: str = Field(..., examples=["reached", "voicemail", "no_answer"])
+    # opted_out and deceased stop further contact; opted_in reverses them.
+    outcome: Literal[
+        "reached", "voicemail", "no_answer", "wrong_number",
+        "opted_out", "opted_in", "deceased",
+    ]
     channel: str | None = Field(default=None, examples=["phone", "sms"])
     notes: str | None = None
     contacted_at: datetime | None = None

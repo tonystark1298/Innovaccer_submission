@@ -118,6 +118,20 @@ class Outcome(Base):
     )
 
 
+class OutcomeKey(Base):
+    """Idempotency key of a recorded outcome. The constraint is the guarantee:
+    of two concurrent retries, only one can commit."""
+
+    __tablename__ = "outcome_keys"
+    __table_args__ = (UniqueConstraint("tenant_id", "key", name="uq_outcome_key"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    key: Mapped[str] = mapped_column(String(256), nullable=False)
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    outcome_id: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
 class IngestRun(Base):
     """One ingest invocation, with counts for the admin/status view."""
 
