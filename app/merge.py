@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from . import normalize
 
@@ -26,8 +27,64 @@ class MergeError(ValueError):
     """Raised when a raw member record cannot be canonicalized."""
 
 
+# The export doesn't publish a tier range (1-4 observed). This only stops
+# garbage such as 999 from jumping to the top of a worklist.
+MAX_RISK_TIER = 10
+
+
+# Error messages name the field, never the value: they are shown to operators.
+def text_field(raw: dict, key: str) -> str | None:
+    value = raw.get(key)
+    if value is None or isinstance(value, str):
+        return value
+    raise MergeError(f"{key} must be text")
+
+
+def _int_field(raw: dict, key: str, low: int, high: int) -> int | None:
+    value = raw.get(key)
+    if value is None or value == "":
+        return None
+    try:
+        number = int(value)
+        valid = not isinstance(value, bool) and (
+            isinstance(value, str) or number == value
+        )
+    except (TypeError, ValueError, OverflowError):
+        valid = False
+    if not valid or not low <= number <= high:
+        raise MergeError(f"{key} must be a whole number from {low} to {high}")
+    return number
+
+
+def _gaps_field(raw: dict) -> list[str]:
+    value = raw.get("open_gaps")
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(g, str) for g in value):
+        raise MergeError("open_gaps must be a list of codes")
+    return normalize.normalize_gaps(value)
+
+
+def _timestamp_field(raw: dict, key: str) -> datetime | None:
+    value = raw.get(key)
+    parsed = normalize.parse_timestamp(value)
+    if parsed is None and value is not None and str(value).strip():
+        raise MergeError(f"{key} is not a valid timestamp")
+    return parsed
+
+
+def dnc_reason(deceased, opted_out: bool, ambiguous: bool) -> str | None:
+    """Why the export says a member must not be contacted, or None."""
+    if deceased:
+        return "deceased"
+    if ambiguous:
+        return "opt_out_unparseable"
+    return "opted_out" if opted_out else None
+
+
 def canonicalize(raw: dict) -> CanonicalMember:
-    mbr_id = (raw.get("mbr_id") or "").strip()
+    """Validate and normalize a record, or raise ``MergeError``."""
+    mbr_id = (text_field(raw, "mbr_id") or "").strip()
     if not mbr_id:
         raise MergeError("missing mbr_id")
 
@@ -35,34 +92,28 @@ def canonicalize(raw: dict) -> CanonicalMember:
         raw.get("outreach_opt_out")
     )
     phone_norm, phone_valid = normalize.normalize_phone(raw.get("phone"))
-    last_contact = normalize.parse_timestamp(raw.get("last_contact_at"))
-    gaps = normalize.normalize_gaps(raw.get("open_gaps"))
-    deceased = raw.get("deceased_date") or None
-
-    do_not_contact = bool(deceased) or opted_out
-    if deceased:
-        dnc_reason = "deceased"
-    elif opt_ambiguous:
-        dnc_reason = "opt_out_unparseable"
-    elif opted_out:
-        dnc_reason = "opted_out"
-    else:
-        dnc_reason = None
+    last_contact = _timestamp_field(raw, "last_contact_at")
+    gaps = _gaps_field(raw)
+    # Any value counts as deceased, even one that isn't a date.
+    deceased = str(raw["deceased_date"]) if raw.get("deceased_date") else None
+    reason = dnc_reason(deceased, opted_out, opt_ambiguous)
 
     fields = {
-        "first_name": raw.get("first_name"),
-        "last_name": raw.get("last_name"),
-        "sex": raw.get("sex"),
-        "birth_year": raw.get("birth_year"),
-        "preferred_language": raw.get("preferred_language"),
+        "first_name": text_field(raw, "first_name"),
+        "last_name": text_field(raw, "last_name"),
+        "sex": text_field(raw, "sex"),
+        "birth_year": _int_field(
+            raw, "birth_year", 1900, datetime.now(timezone.utc).year
+        ),
+        "preferred_language": text_field(raw, "preferred_language"),
         "phone_raw": None if raw.get("phone") is None else str(raw.get("phone")),
         "phone_normalized": phone_norm,
         "phone_valid": phone_valid,
-        "care_manager": raw.get("care_manager"),
-        "risk_tier": raw.get("risk_tier"),
+        "care_manager": text_field(raw, "care_manager"),
+        "risk_tier": _int_field(raw, "risk_tier", 0, MAX_RISK_TIER),
         "open_gaps": gaps,
         "last_contact_at": last_contact,
-        "last_contact_outcome": raw.get("last_contact_outcome"),
+        "last_contact_outcome": text_field(raw, "last_contact_outcome"),
         "outreach_opt_out_raw": (
             None
             if raw.get("outreach_opt_out") is None
@@ -70,8 +121,8 @@ def canonicalize(raw: dict) -> CanonicalMember:
         ),
         "opted_out": opted_out,
         "deceased_date": deceased,
-        "do_not_contact": do_not_contact,
-        "dnc_reason": dnc_reason,
+        "do_not_contact": reason is not None,
+        "dnc_reason": reason,
     }
 
     return CanonicalMember(

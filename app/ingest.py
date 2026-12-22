@@ -12,7 +12,8 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from . import merge
+from . import merge, normalize
+from .contact import refresh_contact_status
 from .logging_conf import get_logger, mbr_ref
 from .models import AuditEvent, Claim, DeadLetter, GoldenMember, IngestRun
 from .schemas import IngestRequest, IngestResult
@@ -55,6 +56,11 @@ def run_ingest(session: Session, tenant_id: str, req: IngestRequest) -> IngestRe
                         reason=str(exc), raw=raw,
                     )
                 )
+                if _keep_dnc_from_rejected(session, tenant_id, raw, snapshot):
+                    _audit(
+                        session, tenant_id, "dnc_from_rejected",
+                        raw["mbr_id"].strip(), run.id,
+                    )
                 continue
 
             status = _upsert_member(session, tenant_id, can, snapshot)
@@ -105,16 +111,53 @@ def run_ingest(session: Session, tenant_id: str, req: IngestRequest) -> IngestRe
     )
 
 
+def _find_member(session: Session, tenant_id: str, mbr_id: str) -> GoldenMember | None:
+    return session.execute(
+        select(GoldenMember).where(
+            GoldenMember.tenant_id == tenant_id, GoldenMember.mbr_id == mbr_id
+        )
+    ).scalar_one_or_none()
+
+
+def _is_stale(snapshot: str | None, existing: GoldenMember) -> bool:
+    return bool(
+        snapshot and existing.snapshot_date and snapshot < existing.snapshot_date
+    )
+
+
+def _keep_dnc_from_rejected(
+    session: Session, tenant_id: str, raw: dict, snapshot: str | None
+) -> bool:
+    """Honour a do-not-contact signal in a record rejected for another reason.
+
+    Otherwise a typo in, say, ``birth_year`` would leave a member who just
+    opted out on the worklist. This only ever adds the restriction.
+    """
+    mbr_id = raw.get("mbr_id")
+    deceased = raw.get("deceased_date")
+    opted_out, _ = normalize.normalize_opt_out(raw.get("outreach_opt_out"))
+    if not isinstance(mbr_id, str) or not (deceased or opted_out):
+        return False
+    member = _find_member(session, tenant_id, mbr_id.strip())
+    if member is None or member.do_not_contact or _is_stale(snapshot, member):
+        return False
+    if deceased:
+        member.deceased_date = str(deceased)
+    if opted_out:
+        member.opted_out = True
+        member.outreach_opt_out_raw = str(raw["outreach_opt_out"])
+    member.snapshot_date = snapshot or member.snapshot_date
+    member.content_hash = ""  # the next valid record must be applied in full
+    refresh_contact_status(session, member)
+    session.flush()
+    return True
+
+
 def _upsert_member(
     session: Session, tenant_id: str, can: merge.CanonicalMember,
     snapshot: str | None,
 ) -> str:
-    existing = session.execute(
-        select(GoldenMember).where(
-            GoldenMember.tenant_id == tenant_id,
-            GoldenMember.mbr_id == can.mbr_id,
-        )
-    ).scalar_one_or_none()
+    existing = _find_member(session, tenant_id, can.mbr_id)
 
     if existing is None:
         member = GoldenMember(
@@ -127,11 +170,15 @@ def _upsert_member(
         session.flush()
         return "created"
 
-    if existing.content_hash == can.content_hash:
+    # Ignore a strictly older snapshot (stale replay).
+    if _is_stale(snapshot, existing):
         return "unchanged"
 
-    # Content differs: ignore a strictly older snapshot (stale replay).
-    if snapshot and existing.snapshot_date and snapshot < existing.snapshot_date:
+    if existing.content_hash == can.content_hash:
+        # Remember the newer date, or an export from in between could later
+        # overwrite this record.
+        if snapshot and snapshot != existing.snapshot_date:
+            existing.snapshot_date = snapshot
         return "unchanged"
 
     # Preserve a locally-recorded contact that is newer than the export's.
@@ -145,6 +192,7 @@ def _upsert_member(
         setattr(existing, k, can.fields[k])
     existing.content_hash = can.content_hash
     existing.snapshot_date = snapshot or existing.snapshot_date
+    refresh_contact_status(session, existing)  # keep what an agent recorded
 
     incoming_contact = _as_utc(existing.last_contact_at)
     if prior_contact is not None and (
@@ -164,14 +212,20 @@ def _as_utc(dt: datetime | None) -> datetime | None:
 
 def _insert_claim(session: Session, tenant_id: str, raw: dict, run_id: int) -> str:
     """Return "new", "duplicate", or "rejected" (malformed -> dead-letter)."""
-    mbr_id = (raw.get("mbr_id") or "").strip()
-    code = (raw.get("code") or "").strip()
-    service_date = (raw.get("service_date") or "").strip()
-    if not (mbr_id and code and service_date):
+    try:
+        mbr_id, code, service_date = (
+            (merge.text_field(raw, k) or "").strip()
+            for k in ("mbr_id", "code", "service_date")
+        )
+        received_date = merge.text_field(raw, "received_date")
+        note = merge.text_field(raw, "note")
+        if not (mbr_id and code and service_date):
+            raise merge.MergeError("missing mbr_id/code/service_date")
+    except merge.MergeError as exc:
         session.add(
             DeadLetter(
                 tenant_id=tenant_id, run_id=run_id, kind="claim",
-                reason="missing mbr_id/code/service_date", raw=raw,
+                reason=str(exc), raw=raw,
             )
         )
         return "rejected"
@@ -186,8 +240,8 @@ def _insert_claim(session: Session, tenant_id: str, raw: dict, run_id: int) -> s
     session.add(
         Claim(
             tenant_id=tenant_id, mbr_id=mbr_id, code=code,
-            service_date=service_date, received_date=raw.get("received_date"),
-            note=raw.get("note"),
+            service_date=service_date, received_date=received_date,
+            note=note,
         )
     )
     # Flush so duplicates later in the same feed are detected by the lookup.
