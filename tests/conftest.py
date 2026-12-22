@@ -9,6 +9,8 @@ import pytest
 # Point the app at a temp DB *before* importing anything that builds the engine.
 _tmp = tempfile.mkdtemp(prefix="quillon-tests-")
 os.environ["QUILLON_DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
+# Tests drive the queue by hand; test_jobs.py starts a real worker itself.
+os.environ["QUILLON_QUEUE_WORKER_ENABLED"] = "false"
 
 from fastapi.testclient import TestClient  # noqa: E402
 

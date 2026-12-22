@@ -9,7 +9,7 @@ import os
 from collections.abc import Iterator
 from pathlib import Path
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import get_settings
@@ -23,7 +23,9 @@ def _make_engine():
     url = get_settings().database_url
     connect_args = {}
     if url.startswith("sqlite"):
-        connect_args = {"check_same_thread": False}
+        # The queue worker and request threads both write; wait for the
+        # single SQLite write lock instead of failing with "locked".
+        connect_args = {"check_same_thread": False, "timeout": 30}
         # Ensure the parent directory exists for file-based SQLite.
         if url.startswith("sqlite:///./") or url.startswith("sqlite:////"):
             path = url.split("sqlite:///", 1)[1]
@@ -31,6 +33,12 @@ def _make_engine():
             if str(parent) not in ("", "."):
                 os.makedirs(parent, exist_ok=True)
     engine = create_engine(url, connect_args=connect_args, future=True)
+    if url.startswith("sqlite"):
+        # WAL lets reads continue while the worker is writing.
+        @event.listens_for(engine, "connect")
+        def _enable_wal(dbapi_conn, _):
+            dbapi_conn.execute("PRAGMA journal_mode=WAL")
+
     return engine
 
 

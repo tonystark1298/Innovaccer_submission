@@ -10,7 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_session
-from ..models import Claim, DeadLetter, GoldenMember, IngestRun, Outcome
+from ..models import Claim, DeadLetter, GoldenMember, IngestJob, IngestRun, Outcome
 
 router = APIRouter(tags=["metrics"])
 
@@ -50,5 +50,14 @@ def metrics(session: Session = Depends(get_session)) -> Response:
     gauge("quillon_outcomes_total", "Recorded outcomes per tenant", per_tenant(Outcome))
     gauge("quillon_ingest_runs_total", "Ingest runs per tenant", per_tenant(IngestRun))
     gauge("quillon_dead_letters_total", "Dead-letter rows per tenant", per_tenant(DeadLetter))
+
+    name = "quillon_ingest_jobs"
+    lines.append(f"# HELP {name} Queued ingest jobs per tenant and status")
+    lines.append(f"# TYPE {name} gauge")
+    for tenant, status, n in session.execute(
+        select(IngestJob.tenant_id, IngestJob.status, func.count())
+        .group_by(IngestJob.tenant_id, IngestJob.status)
+    ).all():
+        lines.append(f'{name}{{tenant="{tenant}",status="{status}"}} {n}')
 
     return Response(content="\n".join(lines) + "\n", media_type="text/plain")

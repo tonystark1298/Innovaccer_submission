@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 # ---- Ingest -----------------------------------------------------------------
@@ -46,6 +46,22 @@ class IngestResult(BaseModel):
     claims_new: int
     claims_rejected: int
     rejected: int
+
+
+class JobOut(BaseModel):
+    """A queued ingest. The payload is never returned: it is member data."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    status: str
+    attempts: int
+    source: str | None
+    last_error: str | None
+    result: IngestResult | None
+    created_at: datetime
+    available_at: datetime
+    finished_at: datetime | None
 
 
 # ---- Members ----------------------------------------------------------------
@@ -130,4 +146,5 @@ class StatusOut(BaseModel):
     do_not_contact_count: int
     claim_count: int
     outcome_count: int
+    ingest_jobs: dict[str, int]  # queue: job count by status
     recent_runs: list[IngestRunOut]

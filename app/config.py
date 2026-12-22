@@ -22,6 +22,15 @@ class Settings(BaseSettings):
     # Staleness horizon (days) used by the priority score.
     stale_contact_days: int = 60
 
+    # Ingest queue (see jobs.py). The lease must outlast the longest job.
+    queue_worker_enabled: bool = True
+    queue_max_attempts: int = 5
+    queue_max_depth: int = 100  # unfinished jobs per tenant
+    queue_backoff_base_s: float = 2
+    queue_backoff_max_s: float = 300
+    queue_lease_s: float = 300
+    queue_poll_s: float = 1
+
     # JSON mapping of bearer token -> tenant id. Override with
     # QUILLON_TENANT_TOKENS. Defaults provide two demo tenants so the
     # multi-tenant isolation is exercisable out of the box.

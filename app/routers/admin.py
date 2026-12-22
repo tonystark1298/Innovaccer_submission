@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..auth import require_tenant
 from ..db import get_session
-from ..models import Claim, GoldenMember, IngestRun, Outcome
+from ..models import Claim, GoldenMember, IngestJob, IngestRun, Outcome
 from ..schemas import IngestRunOut, StatusOut
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -46,6 +46,14 @@ def status_view(
         do_not_contact_count=dnc,
         claim_count=count(Claim),
         outcome_count=count(Outcome),
+        ingest_jobs={
+            status: n
+            for status, n in session.execute(
+                select(IngestJob.status, func.count())
+                .where(IngestJob.tenant_id == tenant_id)
+                .group_by(IngestJob.status)
+            ).all()
+        },
         recent_runs=[
             IngestRunOut(
                 id=r.id, source=r.source, snapshot_date=r.snapshot_date,

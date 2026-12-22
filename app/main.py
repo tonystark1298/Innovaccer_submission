@@ -6,7 +6,9 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from . import __version__
-from .db import init_db
+from .config import get_settings
+from .db import SessionLocal, init_db
+from .jobs import Worker
 from .logging_conf import configure_logging, get_logger
 from .routers import admin, health, ingest, members, metrics, outcomes
 
@@ -18,7 +20,12 @@ log = get_logger()
 async def lifespan(app: FastAPI):
     init_db()
     log.info("startup", version=__version__)
+    worker = Worker(SessionLocal) if get_settings().queue_worker_enabled else None
+    if worker:
+        worker.start()
     yield
+    if worker:
+        worker.stop()
     log.info("shutdown")
 
 
