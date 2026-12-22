@@ -66,15 +66,17 @@ curl -H "Authorization: Bearer quillon-dev-token" \
 | GET | `/members/{mbr_id}` | Golden record + claims + contactability |
 | GET | `/members?care_manager=&contactable_only=` | Search |
 | GET | `/worklist?care_manager=` | Prioritized list (excludes do-not-contact) |
-| POST | `/members/{mbr_id}/outcomes` | Record a contact outcome (persisted); flags do-not-contact |
+| POST | `/members/{mbr_id}/outcomes` | Record a contact outcome (persisted, retry-safe); flags do-not-contact |
 | GET | `/members/{mbr_id}/outcomes` | Contact status + outcome history |
 | GET | `/admin/status` | Ingest runs + counts |
-| GET | `/metrics` | Prometheus counters (stretch) |
+| GET | `/admin/dead-letters` | Rejected records and why (stretch) |
+| GET | `/admin/audit` | Merges and outcome writes (stretch) |
+| GET | `/metrics` | Prometheus gauges for the caller's tenant (stretch) |
 
 ## Testing
 
 ```bash
-pytest -q   # merge, idempotency, priority, queue, API, isolation, logging
+pytest -q   # merge, idempotency, priority, queue, API, validation, isolation, logging
 ```
 
 ## Design
@@ -93,6 +95,9 @@ pytest -q   # merge, idempotency, priority, queue, API, isolation, logging
 - **Contactability.** `deceased_date` present *or* a truthy opt-out →
   `do_not_contact`, with a reason. These members are **flagged** in every
   member, search and outcome response and **excluded entirely** from worklists.
+  An agent recording `opted_out` or `deceased` takes effect at once, and exports
+  never undo it; a later `opted_in` does, unless the export itself says opted
+  out.
 - **Priority.** A transparent additive score: risk tier, open-gap count,
   staleness / never-contacted, and last-outcome signal; each worklist item
   carries the `reasons` that produced its score.
@@ -101,6 +106,8 @@ pytest -q   # merge, idempotency, priority, queue, API, isolation, logging
   health plans.
 - **Outcomes** are append-only and persisted; recording one advances the
   golden record's last-contact state and survives export replays.
+  Send an `Idempotency-Key` header (or `contacted_at`) and a retry returns the
+  saved outcome instead of adding a second one.
 - **Logs** are structured JSON with **no member-identifying data** — tenant,
   run id, and counts only; a short hash (`m_…`) is used where a per-member
   breadcrumb is needed. Request logs record the route template, not the URL.
@@ -130,8 +137,10 @@ pytest -q   # merge, idempotency, priority, queue, API, isolation, logging
   with a `phone_valid` flag; invalid numbers are kept but flagged.
 - `last_contact_at`: `Z`, `-05:00`, `-06:00`, and `null` → UTC or `None`.
 - `open_gaps`: de-duplicated, upper-cased, sorted for a stable hash.
-- Malformed records (e.g. missing `mbr_id`) → dead-letter table; the run
-  continues and reports a `rejected` count.
+- Malformed records (missing `mbr_id`, or a wrongly typed or out-of-range field
+  such as `risk_tier: "high"`) → dead-letter table; the run continues and
+  reports a `rejected` count. If a rejected record says a known member is opted
+  out or deceased, that is still applied.
 
 ## What I cut (140-minute budget)
 
