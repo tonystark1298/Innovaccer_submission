@@ -66,8 +66,8 @@ curl -H "Authorization: Bearer quillon-dev-token" \
 | GET | `/members/{mbr_id}` | Golden record + claims + contactability |
 | GET | `/members?care_manager=&contactable_only=` | Search |
 | GET | `/worklist?care_manager=` | Prioritized list (excludes do-not-contact) |
-| POST | `/members/{mbr_id}/outcomes` | Record a contact outcome (persisted) |
-| GET | `/members/{mbr_id}/outcomes` | Outcome history |
+| POST | `/members/{mbr_id}/outcomes` | Record a contact outcome (persisted); flags do-not-contact |
+| GET | `/members/{mbr_id}/outcomes` | Contact status + outcome history |
 | GET | `/admin/status` | Ingest runs + counts |
 | GET | `/metrics` | Prometheus counters (stretch) |
 
@@ -92,7 +92,7 @@ pytest -q   # merge, idempotency, priority, queue, API, isolation, logging
   `429` + `Retry-After`. The payload is deleted when a job succeeds.
 - **Contactability.** `deceased_date` present *or* a truthy opt-out →
   `do_not_contact`, with a reason. These members are **flagged** in every
-  member/search response and **excluded entirely** from worklists.
+  member, search and outcome response and **excluded entirely** from worklists.
 - **Priority.** A transparent additive score: risk tier, open-gap count,
   staleness / never-contacted, and last-outcome signal; each worklist item
   carries the `reasons` that produced its score.

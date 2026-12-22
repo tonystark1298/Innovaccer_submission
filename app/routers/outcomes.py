@@ -11,23 +11,13 @@ from ..auth import require_tenant
 from ..db import get_session
 from ..logging_conf import get_logger, mbr_ref
 from ..models import AuditEvent, GoldenMember, Outcome
-from ..schemas import OutcomeIn, OutcomeOut
+from ..schemas import OutcomeHistoryOut, OutcomeIn, OutcomeOut, RecordedOutcomeOut
 
 router = APIRouter(tags=["outcomes"])
 log = get_logger()
 
 
-@router.post(
-    "/members/{mbr_id}/outcomes",
-    response_model=OutcomeOut,
-    status_code=status.HTTP_201_CREATED,
-)
-def record_outcome(
-    mbr_id: str,
-    body: OutcomeIn,
-    tenant_id: str = Depends(require_tenant),
-    session: Session = Depends(get_session),
-) -> OutcomeOut:
+def _get_member(session: Session, tenant_id: str, mbr_id: str) -> GoldenMember:
     member = session.execute(
         select(GoldenMember).where(
             GoldenMember.tenant_id == tenant_id, GoldenMember.mbr_id == mbr_id
@@ -35,6 +25,34 @@ def record_outcome(
     ).scalar_one_or_none()
     if member is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="member not found")
+    return member
+
+
+def _contact_flags(member: GoldenMember) -> dict:
+    return {
+        "contactable": not member.do_not_contact,
+        "do_not_contact": member.do_not_contact,
+        "dnc_reason": member.dnc_reason,
+    }
+
+
+@router.post(
+    "/members/{mbr_id}/outcomes",
+    response_model=RecordedOutcomeOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def record_outcome(
+    mbr_id: str,
+    body: OutcomeIn,
+    tenant_id: str = Depends(require_tenant),
+    session: Session = Depends(get_session),
+) -> RecordedOutcomeOut:
+    """Save a contact outcome.
+
+    Accepted for do-not-contact members too, because contact that already
+    happened must be on record. The response flags them.
+    """
+    member = _get_member(session, tenant_id, mbr_id)
 
     contacted_at = body.contacted_at or datetime.now(timezone.utc)
     if contacted_at.tzinfo is None:
@@ -74,28 +92,35 @@ def record_outcome(
         "outcome_recorded",
         tenant=tenant_id, member=mbr_ref(mbr_id), outcome=body.outcome,
     )
-    return OutcomeOut(
+    return RecordedOutcomeOut(
         id=outcome.id, mbr_id=mbr_id, outcome=outcome.outcome,
         channel=outcome.channel, notes=outcome.notes,
         contacted_at=outcome.contacted_at, recorded_at=outcome.recorded_at,
+        **_contact_flags(member),
     )
 
 
-@router.get("/members/{mbr_id}/outcomes", response_model=list[OutcomeOut])
+@router.get("/members/{mbr_id}/outcomes", response_model=OutcomeHistoryOut)
 def list_outcomes(
     mbr_id: str,
     tenant_id: str = Depends(require_tenant),
     session: Session = Depends(get_session),
-) -> list[OutcomeOut]:
+) -> OutcomeHistoryOut:
+    """Outcome history, newest first, with the member's contact status."""
+    member = _get_member(session, tenant_id, mbr_id)
     rows = session.execute(
         select(Outcome)
         .where(Outcome.tenant_id == tenant_id, Outcome.mbr_id == mbr_id)
         .order_by(Outcome.contacted_at.desc())
     ).scalars().all()
-    return [
-        OutcomeOut(
-            id=o.id, mbr_id=o.mbr_id, outcome=o.outcome, channel=o.channel,
-            notes=o.notes, contacted_at=o.contacted_at, recorded_at=o.recorded_at,
-        )
-        for o in rows
-    ]
+    return OutcomeHistoryOut(
+        mbr_id=mbr_id,
+        **_contact_flags(member),
+        outcomes=[
+            OutcomeOut(
+                id=o.id, mbr_id=o.mbr_id, outcome=o.outcome, channel=o.channel,
+                notes=o.notes, contacted_at=o.contacted_at, recorded_at=o.recorded_at,
+            )
+            for o in rows
+        ],
+    )

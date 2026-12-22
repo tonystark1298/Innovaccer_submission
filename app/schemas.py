@@ -121,6 +121,23 @@ class OutcomeOut(BaseModel):
     recorded_at: datetime
 
 
+class RecordedOutcomeOut(OutcomeOut):
+    """A saved outcome plus whether the member may be contacted again."""
+
+    contactable: bool
+    do_not_contact: bool
+    dnc_reason: str | None
+
+
+class OutcomeHistoryOut(BaseModel):
+    # Flags sit beside the list so they show even when there is no history.
+    mbr_id: str
+    contactable: bool
+    do_not_contact: bool
+    dnc_reason: str | None
+    outcomes: list[OutcomeOut]
+
+
 # ---- Admin ------------------------------------------------------------------
 
 class IngestRunOut(BaseModel):

@@ -1,6 +1,8 @@
 """End-to-end API behavior: auth, tenant isolation, DNC handling, outcomes."""
 from __future__ import annotations
 
+import pytest
+
 from .conftest import AUTH, AUTH2, member, page
 
 
@@ -87,7 +89,7 @@ def test_outcome_persisted_and_updates_contact(client):
     m = client.get("/members/SYN-M-1", headers=AUTH).json()
     assert m["last_contact_outcome"] == "reached"
     assert m["last_contact_at"].startswith("2026-12-20")
-    hist = client.get("/members/SYN-M-1/outcomes", headers=AUTH).json()
+    hist = client.get("/members/SYN-M-1/outcomes", headers=AUTH).json()["outcomes"]
     assert len(hist) == 1
 
 
@@ -110,3 +112,29 @@ def test_status_counts(client):
     assert st["do_not_contact_count"] == 1
     assert st["contactable_count"] == 1
     assert len(st["recent_runs"]) == 1
+
+
+@pytest.mark.parametrize("overrides, reason", [
+    ({}, None),
+    ({"outreach_opt_out": "yes"}, "opted_out"),
+    ({"deceased_date": "2026-12-01"}, "deceased"),
+])
+def test_outcome_responses_flag_do_not_contact(client, overrides, reason):
+    client.post("/ingest", json={"member_pages": [page([member(**overrides)])]}, headers=AUTH)
+    url = "/members/SYN-M-000001/outcomes"
+    flags = {"contactable": reason is None, "do_not_contact": reason is not None,
+             "dnc_reason": reason}
+
+    empty = client.get(url, headers=AUTH).json()
+    assert empty == {"mbr_id": "SYN-M-000001", **flags, "outcomes": []}
+
+    saved = client.post(url, json={"outcome": "reached"}, headers=AUTH)
+    assert saved.status_code == 201
+    assert flags.items() <= saved.json().items()
+
+    history = client.get(url, headers=AUTH).json()
+    assert flags.items() <= history.items() and len(history["outcomes"]) == 1
+
+
+def test_outcome_history_for_unknown_member_is_404(client):
+    assert client.get("/members/NOPE/outcomes", headers=AUTH).status_code == 404
