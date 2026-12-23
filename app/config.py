@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     plan_timezone: str = "America/New_York"
     deadline_boost_enabled: bool = True
 
+    # Today's 20 only: hold members whose export opt-out is blank until
+    # compliance decides what a blank means.
+    hold_blank_opt_out: bool = True
+
     # Ingest queue (see jobs.py). The lease must outlast the longest job.
     queue_worker_enabled: bool = True
     queue_max_attempts: int = 5

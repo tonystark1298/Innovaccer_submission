@@ -1,7 +1,7 @@
 """Pydantic request/response models."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -191,3 +191,32 @@ class StatusOut(BaseModel):
     outcome_count: int
     ingest_jobs: dict[str, int]  # queue: job count by status
     recent_runs: list[IngestRunOut]
+
+
+# ---- Today's 20 -------------------------------------------------------------
+
+class TodayItem(WorklistItem):
+    """A worklist item whose ``priority_score`` includes the deadline boost."""
+
+    rank: int
+    base_score: float
+    deadline_boost: float
+
+
+class TodayExcluded(BaseModel):
+    """Contactable members left out of the ranking, by reason. Each member is
+    counted once, under the first reason that applies."""
+
+    blank_opt_out: int
+    invalid_phone: int
+    contacted_today: int
+
+
+class TodayOut(BaseModel):
+    as_of: date
+    measure_year_end: date
+    days_left: int
+    deadline_boost_active: bool
+    care_manager: str | None
+    excluded: TodayExcluded
+    members: list[TodayItem]

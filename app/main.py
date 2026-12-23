@@ -11,7 +11,7 @@ from .config import get_settings
 from .db import SessionLocal, init_db
 from .jobs import Worker
 from .logging_conf import configure_logging, get_logger
-from .routers import admin, health, ingest, members, metrics, outcomes
+from .routers import admin, health, ingest, members, metrics, outcomes, today
 
 configure_logging()
 log = get_logger()
@@ -63,6 +63,7 @@ async def log_requests(request: Request, call_next):
 app.include_router(health.router)
 app.include_router(ingest.router)
 app.include_router(members.router)
+app.include_router(today.router)
 app.include_router(outcomes.router)
 app.include_router(admin.router)
 app.include_router(metrics.router)
