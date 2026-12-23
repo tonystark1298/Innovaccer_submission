@@ -66,6 +66,7 @@ curl -H "Authorization: Bearer quillon-dev-token" \
 | GET | `/members/{mbr_id}` | Golden record + claims + contactability |
 | GET | `/members?care_manager=&contactable_only=` | Search |
 | GET | `/worklist?care_manager=` | Prioritized list (excludes do-not-contact) |
+| GET | `/worklist/today?care_manager=` | Today's 20: top 20 to call today, with the deadline boost; omit `care_manager` for the whole plan |
 | POST | `/members/{mbr_id}/outcomes` | Record a contact outcome (persisted, retry-safe); flags do-not-contact |
 | GET | `/members/{mbr_id}/outcomes` | Contact status + outcome history |
 | GET | `/admin/status` | Ingest runs + counts |
@@ -101,6 +102,14 @@ pytest -q   # merge, idempotency, priority, queue, API, validation, isolation, l
 - **Priority.** A transparent additive score: risk tier, open-gap count,
   staleness / never-contacted, and last-outcome signal; each worklist item
   carries the `reasons` that produced its score.
+- **Today's 20.** The same base score plus 5 points per open gap when the
+  measure year ends in under 30 days. `/worklist` is not boosted, so the two can
+  order members differently. The as-of date is today in the plan's timezone
+  unless `QUILLON_AS_OF_DATE` is set. Set `QUILLON_DEADLINE_BOOST_ENABLED=false`
+  to switch the boost off; it also stops by itself on 1 January.
+  Blank opt-outs are held here until compliance rules on them
+  (`QUILLON_HOLD_BLANK_OPT_OUT`), and members with no valid phone or already
+  contacted that day are skipped. The response counts each group.
 - **Tenant isolation.** Every table carries `tenant_id`; the bearer token
   resolves to a tenant and every query filters on it. One instance hosts many
   health plans.
