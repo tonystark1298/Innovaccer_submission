@@ -8,6 +8,7 @@ swapping the auth source is isolated to this module and ``auth.py``.
 from __future__ import annotations
 
 import json
+from datetime import date
 from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -21,6 +22,14 @@ class Settings(BaseSettings):
 
     # Staleness horizon (days) used by the priority score.
     stale_contact_days: int = 60
+
+    # Measure-year deadline (see deadline.py). Leave the dates unset in
+    # production: as-of is then today in the plan's timezone, and the measure
+    # year ends on 31 December of that year.
+    as_of_date: date | None = None
+    measure_year_end: date | None = None
+    plan_timezone: str = "America/New_York"
+    deadline_boost_enabled: bool = True
 
     # Ingest queue (see jobs.py). The lease must outlast the longest job.
     queue_worker_enabled: bool = True
